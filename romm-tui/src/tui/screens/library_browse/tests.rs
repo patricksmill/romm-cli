@@ -103,6 +103,49 @@ fn list_filter_narrows_visible_rows() {
 }
 
 #[test]
+fn metadata_refresh_preserves_filtered_visible_selection() {
+    let mut s = LibraryBrowseScreen::new(
+        vec![
+            platform(10, "Console One", 1),
+            platform(20, "Arcade One", 2),
+            platform(30, "Arcade Two", 3),
+            platform(40, "Arcade Three", 4),
+        ],
+        vec![],
+        LEFT_PANEL_PERCENT_DEFAULT,
+    );
+    s.enter_list_search(LibrarySearchMode::Filter);
+    for c in "arcade".chars() {
+        s.add_list_search_char(c);
+    }
+    s.commit_list_filter_bar();
+    s.list_index = 1;
+    assert_eq!(
+        s.cache_key(),
+        Some(romm_api::core::cache::RomCacheKey::Platform(30))
+    );
+
+    let changed = s.replace_metadata_preserving_selection(
+        vec![
+            platform(10, "Console One", 1),
+            platform(20, "Arcade One", 2),
+            platform(30, "Arcade Two", 3),
+            platform(40, "Arcade Three", 4),
+        ],
+        vec![],
+        true,
+        false,
+    );
+
+    assert!(!changed);
+    assert_eq!(s.list_index, 1);
+    assert_eq!(
+        s.cache_key(),
+        Some(romm_api::core::cache::RomCacheKey::Platform(30))
+    );
+}
+
+#[test]
 fn get_selected_group_clamps_stale_index_after_filter() {
     let mut s = LibraryBrowseScreen::new(vec![], vec![], LEFT_PANEL_PERCENT_DEFAULT);
     let items = vec![
