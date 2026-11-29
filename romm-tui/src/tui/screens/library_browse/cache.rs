@@ -111,10 +111,10 @@ impl LibraryBrowseScreen {
             }),
         });
 
-        self.list_index = new_source.unwrap_or(0);
-        if self.list_index >= self.list_len() {
-            self.list_index = 0;
-        }
+        let visible = self.visible_list_source_indices();
+        self.list_index = new_source
+            .and_then(|source_idx| visible.iter().position(|&idx| idx == source_idx))
+            .unwrap_or(0);
 
         let new_source = self.selected_list_source_index();
         let new_key = new_source.and_then(|i| self.cache_key_for_position(subsection, i));
