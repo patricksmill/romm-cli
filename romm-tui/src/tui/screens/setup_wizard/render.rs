@@ -156,7 +156,7 @@ impl SetupWizard {
             Step::Bearer => {
                 let block = styles.panel_block(title);
                 let width = block.inner(main[1]).width as usize;
-                let line = text_cursor::cursor_line(&self.bearer_token, self.bearer_cursor, width);
+                let line = masked_cursor_line(&self.bearer_token, self.bearer_cursor, width);
                 let mut bearer_text = Text::from(vec![
                     Line::from("API Token"),
                     Line::from(""),
