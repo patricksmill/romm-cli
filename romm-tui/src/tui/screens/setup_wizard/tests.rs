@@ -182,6 +182,24 @@ fn hidden_password_mask_counts_utf8_chars_not_bytes() {
 }
 
 #[test]
+fn bearer_token_renders_mask_with_inline_caret() {
+    let mut wizard = SetupWizard::new();
+    wizard.step = Step::Bearer;
+    wizard.bearer_token = "secret-token".to_string();
+    wizard.bearer_cursor = wizard.bearer_token.len();
+
+    let screen = render_wizard(&mut wizard);
+    assert!(
+        screen.contains("••••••••••••▏"),
+        "active bearer token field should mask the secret and show an inline caret at the end"
+    );
+    assert!(
+        !screen.contains("secret-token"),
+        "bearer token text must never be rendered"
+    );
+}
+
+#[test]
 fn hidden_api_key_renders_mask_with_inline_caret_at_middle_cursor() {
     let mut wizard = SetupWizard::new();
     wizard.step = Step::ApiKey;
