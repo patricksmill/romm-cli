@@ -688,7 +688,7 @@ impl super::super::App {
             return;
         }
 
-        let (selection_reload, post_scan_reload) = {
+        let (selection_reload, post_scan_reload, warm_collections) = {
             let AppScreen::LibraryBrowse(ref mut lib) = self.screen else {
                 return;
             };
@@ -700,59 +700,68 @@ impl super::super::App {
                     "Could not refresh library metadata (keeping cached list).".into(),
                     std::time::Duration::from_secs(3),
                 );
-                self.force_rom_reload_after_metadata = false;
-                return;
-            }
-
-            let old_digest = startup_library_snapshot::build_collection_digest_from_collections(
-                &lib.collections,
-            );
-            let digest_changed = old_digest != msg.collection_digest;
-            let update_platforms = !msg.platforms.is_empty() || msg.warnings.is_empty();
-            let selection_changed = lib.replace_metadata_preserving_selection(
-                msg.platforms,
-                msg.collections,
-                update_platforms,
-                true,
-            );
-            startup_library_snapshot::save_snapshot(&lib.platforms, &lib.collections);
-
-            let footer = if msg.warnings.is_empty() {
-                if digest_changed {
-                    Some("Collection metadata updated.".into())
+                let post_scan_reload = if std::mem::take(&mut self.force_rom_reload_after_metadata)
+                    && lib.list_len() > 0
+                {
+                    let key = lib.cache_key();
+                    let expected = lib.expected_rom_count();
+                    let req = lib.get_roms_request();
+                    Some((key, req, expected, "post_scan_reload"))
                 } else {
                     None
-                }
-            } else {
-                let w = msg.warnings.join(" | ");
-                let short: String = if w.chars().count() > 160 {
-                    let prefix: String = w.chars().take(157).collect();
-                    format!("{prefix}…")
-                } else {
-                    w
                 };
-                Some(format!("Partial refresh: {}", short))
-            };
-            lib.set_metadata_footer(footer);
+                (None, post_scan_reload, false)
+            } else {
+                let old_digest = startup_library_snapshot::build_collection_digest_from_collections(
+                    &lib.collections,
+                );
+                let digest_changed = old_digest != msg.collection_digest;
+                let update_platforms = !msg.platforms.is_empty() || msg.warnings.is_empty();
+                let selection_changed = lib.replace_metadata_preserving_selection(
+                    msg.platforms,
+                    msg.collections,
+                    update_platforms,
+                    true,
+                );
+                startup_library_snapshot::save_snapshot(&lib.platforms, &lib.collections);
 
-            let force_reload = std::mem::take(&mut self.force_rom_reload_after_metadata);
-            let selection_reload = if selection_changed && lib.list_len() > 0 {
-                let key = lib.cache_key();
-                let expected = lib.expected_rom_count();
-                let req = lib.get_roms_request();
-                Some((key, req, expected, "refresh_selection"))
-            } else {
-                None
-            };
-            let post_scan_reload = if force_reload && lib.list_len() > 0 && !selection_changed {
-                let key = lib.cache_key();
-                let expected = lib.expected_rom_count();
-                let req = lib.get_roms_request();
-                Some((key, req, expected, "post_scan_reload"))
-            } else {
-                None
-            };
-            (selection_reload, post_scan_reload)
+                let footer = if msg.warnings.is_empty() {
+                    if digest_changed {
+                        Some("Collection metadata updated.".into())
+                    } else {
+                        None
+                    }
+                } else {
+                    let w = msg.warnings.join(" | ");
+                    let short: String = if w.chars().count() > 160 {
+                        let prefix: String = w.chars().take(157).collect();
+                        format!("{prefix}…")
+                    } else {
+                        w
+                    };
+                    Some(format!("Partial refresh: {}", short))
+                };
+                lib.set_metadata_footer(footer);
+
+                let force_reload = std::mem::take(&mut self.force_rom_reload_after_metadata);
+                let selection_reload = if selection_changed && lib.list_len() > 0 {
+                    let key = lib.cache_key();
+                    let expected = lib.expected_rom_count();
+                    let req = lib.get_roms_request();
+                    Some((key, req, expected, "refresh_selection"))
+                } else {
+                    None
+                };
+                let post_scan_reload = if force_reload && lib.list_len() > 0 && !selection_changed {
+                    let key = lib.cache_key();
+                    let expected = lib.expected_rom_count();
+                    let req = lib.get_roms_request();
+                    Some((key, req, expected, "post_scan_reload"))
+                } else {
+                    None
+                };
+                (selection_reload, post_scan_reload, true)
+            }
         };
 
         if let Some((key, req, expected, context)) = selection_reload {
@@ -767,7 +776,9 @@ impl super::super::App {
             self.apply_selection_rom_load(key, req, expected, context);
         }
 
-        self.queue_collection_prefetches_from_screen(1, "refresh_warmup");
+        if warm_collections {
+            self.queue_collection_prefetches_from_screen(1, "refresh_warmup");
+        }
     }
 
     fn drain_collection_prefetch_results(&mut self) -> Vec<AppEvent> {
