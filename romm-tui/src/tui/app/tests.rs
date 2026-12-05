@@ -1262,6 +1262,52 @@ async fn scan_completed_off_library_reloads_complete_roms_when_returning_to_libr
 }
 
 #[tokio::test]
+async fn scan_completed_on_library_reloads_roms_after_partial_metadata_refresh() {
+    let mut app = app_with_library(vec![platform(1, "NES", 1)]);
+    {
+        let AppScreen::LibraryBrowse(lib) = &mut app.screen else {
+            panic!("expected library screen");
+        };
+        lib.set_roms(RomList {
+            total: 1,
+            limit: 50,
+            offset: 0,
+            items: vec![rom_fixture()],
+        });
+    }
+    app.library_scan_pending_invalidate = Some(ScanCacheInvalidate::Platform(1));
+
+    app.on_library_scan_completed_success();
+
+    let gen = app.library_metadata_refresh_gen;
+    app.apply_library_metadata_refresh(LibraryMetadataRefreshDone {
+        gen,
+        platforms: vec![platform(1, "NES", 1)],
+        collections: vec![],
+        collection_digest: startup_library_snapshot::build_collection_digest_from_collections(&[]),
+        warnings: vec!["collections refresh failed".into()],
+    });
+
+    match &app.screen {
+        AppScreen::LibraryBrowse(lib) => {
+            assert!(
+                lib.roms.is_none(),
+                "partial metadata refresh after scan must clear the stale ROM list"
+            );
+            assert!(lib.rom_loading, "cleared ROM pane should show reload state");
+        }
+        _ => panic!("expected library screen"),
+    }
+    let Some((key, req, expected, context, _started)) = &app.deferred_load_roms else {
+        panic!("partial metadata refresh after scan should still queue a fresh ROM load");
+    };
+    assert_eq!(key, &Some(RomCacheKey::Platform(1)));
+    assert_eq!(expected, &1);
+    assert_eq!(context, &"post_scan_reload");
+    assert!(req.as_ref().is_some_and(|r| r.platform_id == Some(1)));
+}
+
+#[tokio::test]
 async fn metadata_apply_refreshes_achievement_state() {
     let mut app = app_with_library(vec![platform(1, "NES", 1)]);
     let previous = LibraryBrowseScreen::new(
