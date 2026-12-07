@@ -1195,6 +1195,66 @@ async fn metadata_apply_success_marks_previous_library_stale_and_clears_live_cac
 }
 
 #[tokio::test]
+async fn metadata_apply_success_after_returning_to_library_clears_live_cache() {
+    let mut app = app_with_library(vec![platform(1, "NES", 1)]);
+    let stale_list = RomList {
+        total: 1,
+        limit: 50,
+        offset: 0,
+        items: vec![rom_fixture()],
+    };
+
+    let mut previous = LibraryBrowseScreen::new(
+        vec![platform(1, "NES", 1)],
+        vec![],
+        LIBRARY_LEFT_PANEL_PERCENT_DEFAULT,
+    );
+    previous.set_roms(stale_list.clone());
+    app.rom_cache
+        .insert(RomCacheKey::Platform(1), stale_list.clone(), 1);
+    app.rom_cache
+        .insert(RomCacheKey::Collection(9), stale_list, 1);
+
+    let detail = GameDetailScreen::new(
+        rom_fixture(),
+        Vec::new(),
+        GameDetailPrevious::Library(Box::new(previous)),
+        app.downloads.shared(),
+        COVER_PANEL_WIDTH_DEFAULT,
+    );
+    app.screen = AppScreen::GameDetail(Box::new(detail));
+    app.handle_key_event(&KeyEvent::new(KeyCode::Esc, KeyModifiers::empty()))
+        .await
+        .expect("esc handled");
+
+    let mut updated = rom_fixture();
+    updated.name = "Updated Metadata".into();
+    app.apply_background(BackgroundAction::MetadataApply(MetadataApplyDone {
+        rom_id: updated.id,
+        platform_id: updated.platform_id,
+        result: Ok(Box::new(updated)),
+    }));
+
+    assert!(app
+        .rom_cache
+        .get_valid(&RomCacheKey::Platform(1), 1)
+        .is_none());
+    assert!(app
+        .rom_cache
+        .get_valid(&RomCacheKey::Collection(9), 1)
+        .is_none());
+
+    let AppScreen::LibraryBrowse(lib) = &app.screen else {
+        panic!("expected library after returning from detail");
+    };
+    assert!(
+        lib.roms.is_none(),
+        "visible library ROM list should be cleared after off-screen metadata apply"
+    );
+    assert!(lib.rom_loading, "cleared ROM pane should show reload state");
+}
+
+#[tokio::test]
 async fn scan_completed_off_library_reloads_complete_roms_when_returning_to_library() {
     let mut app = app_with_library(vec![platform(1, "NES", 1)]);
     let mut previous = LibraryBrowseScreen::new(
