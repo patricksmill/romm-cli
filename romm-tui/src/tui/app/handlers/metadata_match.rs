@@ -187,13 +187,14 @@ impl App {
             }
             _ => false,
         };
+        self.invalidate_rom_lists_after_metadata_update(platform_id);
+        self.mark_rom_list_screens_stale_after_metadata_update();
+        if matches!(self.screen, AppScreen::LibraryBrowse(_)) {
+            self.resume_library_rom_load_if_needed("metadata_apply_reload");
+        }
+        self.force_rom_reload_after_metadata = true;
+
         if applied {
-            self.invalidate_rom_lists_after_metadata_update(platform_id);
-            self.mark_rom_list_screens_stale_after_metadata_update();
-            if matches!(self.screen, AppScreen::LibraryBrowse(_)) {
-                self.resume_library_rom_load_if_needed("metadata_apply_reload");
-            }
-            self.force_rom_reload_after_metadata = true;
             self.maybe_start_game_detail_cover_load();
             self.refresh_current_game_achievements();
         }
