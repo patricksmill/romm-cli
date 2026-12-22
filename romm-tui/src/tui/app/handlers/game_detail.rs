@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use romm_api::config::resolve_game_save_dir;
 use romm_api::core::extras::has_update_or_dlc_extras;
-use romm_api::error::{ApiError, RommError};
+use romm_api::error::RommError;
 
 use super::super::background::types::{SaveDownloadDone, SaveUploadDone};
 use super::super::{App, AppScreen};
@@ -34,7 +34,7 @@ fn safe_path_segment(input: &str) -> String {
     }
 }
 
-fn reserve_unique_save_path(dir: &Path, file_name: &str) -> std::io::Result<PathBuf> {
+fn reserve_unique_save_path(dir: &Path, file_name: &str) -> PathBuf {
     let safe_name = safe_path_segment(file_name);
     let base = Path::new(&safe_name)
         .file_stem()
@@ -44,14 +44,8 @@ fn reserve_unique_save_path(dir: &Path, file_name: &str) -> std::io::Result<Path
     let mut candidate = dir.join(&safe_name);
     let mut n = 1u32;
     loop {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(_) => return Ok(candidate),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err),
+        if !candidate.exists() {
+            return candidate;
         }
 
         let name = match ext {
@@ -295,21 +289,17 @@ impl App {
                 let tx = self.save_download_tx.clone();
                 tokio::spawn(async move {
                     let result: Result<PathBuf, RommError> = async {
-                        let bytes = client.download_save_content(save.id, None, None).await?;
-                        tokio::fs::create_dir_all(&target_dir)
-                            .await
-                            .map_err(|e| RommError::Api(ApiError::Io(e)))?;
                         let filename = if save.file_name.trim().is_empty() {
                             format!("save-{}.sav", save.id)
                         } else {
                             save.file_name.clone()
                         };
-                        let target = reserve_unique_save_path(&target_dir, &filename)
-                            .map_err(|e| RommError::Api(ApiError::Io(e)))?;
-                        tokio::fs::write(&target, bytes)
-                            .await
-                            .map_err(|e| RommError::Api(ApiError::Io(e)))?;
-                        Ok(target)
+                        let target = reserve_unique_save_path(&target_dir, &filename);
+                        romm_api::core::saves::download_save_to_path(
+                            &client, save.id, &target, None, None,
+                        )
+                        .await
+                        .map_err(RommError::from)
                     }
                     .await;
                     let _ = tx.send(SaveDownloadDone { rom_id, result });
@@ -429,25 +419,20 @@ mod tests {
     }
 
     #[test]
-    fn reserve_unique_save_path_reserves_collision_candidates() {
-        let dir = temp_save_dir("save-path-reservation");
+    fn reserve_unique_save_path_selects_collision_candidate_without_placeholder() {
+        let dir = temp_save_dir("save-path-collision");
+        let existing = dir.join("same.sav");
+        std::fs::write(&existing, b"already here").unwrap();
 
-        let first = reserve_unique_save_path(&dir, "same.sav").unwrap();
-        let second = reserve_unique_save_path(&dir, "same.sav").unwrap();
+        let candidate = reserve_unique_save_path(&dir, "same.sav");
 
-        assert_ne!(first, second);
-        assert!(first.exists());
-        assert!(second.exists());
+        assert_eq!(candidate, dir.join("same-1.sav"));
+        assert!(
+            !candidate.exists(),
+            "path selection must not leave an empty save file before bytes are ready"
+        );
+        assert_eq!(std::fs::read(&existing).unwrap(), b"already here");
 
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn reserve_unique_save_path_propagates_unexpected_errors() {
-        let dir = temp_save_dir("save-path-error").join("missing");
-
-        let err = reserve_unique_save_path(&dir, "same.sav").unwrap_err();
-
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
 }

@@ -3,6 +3,7 @@
 use crate::client::RommClient;
 use crate::core::extras::DownloadTarget;
 use crate::error::DownloadError;
+use std::path::{Path, PathBuf};
 
 pub async fn prepare_download_target_destination(
     target: &DownloadTarget,
@@ -21,19 +22,12 @@ pub async fn prepare_download_target_destination(
     if current_size == expected_size {
         return Ok(true);
     }
-    if current_size != expected_size {
-        tokio::fs::remove_file(&target.destination)
-            .await
-            .map_err(|e| DownloadError::IoContext {
-                context: format!(
-                    "remove stale download {} ({} != {} bytes)",
-                    target.destination.display(),
-                    current_size,
-                    expected_size
-                ),
-                source: e,
-            })?;
-    }
+    tracing::debug!(
+        "download target {} has {} bytes, expected {}; preserving until replacement succeeds",
+        target.destination.display(),
+        current_size,
+        expected_size
+    );
     Ok(false)
 }
 
@@ -51,18 +45,36 @@ where
     let urls = candidate_download_urls(target);
     let mut last_err: Option<DownloadError> = None;
     for url in urls {
+        let verified_temp = expected_download_size(target).map(|_| verified_temp_path(target));
+        let download_path = verified_temp.as_deref().unwrap_or(&target.destination);
         match client
             .download_url_with_query_with_cancel(
                 &url,
                 &target.source_query,
-                &target.destination,
+                download_path,
                 &mut is_cancelled,
                 on_progress,
             )
             .await
         {
-            Ok(()) => return verify_download_target_size(target).await,
+            Ok(()) => {
+                if let Some(temp_path) = verified_temp {
+                    let expected_size = expected_download_size(target).expect("checked above");
+                    if let Err(err) =
+                        verify_download_path_size(&temp_path, &target.destination, expected_size)
+                            .await
+                    {
+                        let _ = tokio::fs::remove_file(&temp_path).await;
+                        return Err(err);
+                    }
+                    return replace_verified_download(&temp_path, &target.destination).await;
+                }
+                return Ok(());
+            }
             Err(err) => {
+                if let Some(temp_path) = verified_temp {
+                    let _ = tokio::fs::remove_file(temp_path).await;
+                }
                 if !err.is_not_found() {
                     return Err(err);
                 }
@@ -73,17 +85,36 @@ where
     Err(last_err.unwrap_or(DownloadError::FailedWithoutDetails))
 }
 
-async fn verify_download_target_size(target: &DownloadTarget) -> Result<(), DownloadError> {
-    let Some(expected_size) = target.expected_size_bytes else {
-        return Ok(());
-    };
-    let actual_size = tokio::fs::metadata(&target.destination)
+fn expected_download_size(target: &DownloadTarget) -> Option<u64> {
+    target.expected_size_bytes.filter(|size| *size > 0)
+}
+
+fn verified_temp_path(target: &DownloadTarget) -> PathBuf {
+    let parent = target
+        .destination
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    let name = target
+        .destination
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    parent.join(format!(".{name}.{}-{nonce}.verified", std::process::id()))
+}
+
+async fn verify_download_path_size(
+    path: &Path,
+    final_path: &Path,
+    expected_size: u64,
+) -> Result<(), DownloadError> {
+    let actual_size = tokio::fs::metadata(path)
         .await
         .map_err(|e| DownloadError::IoContext {
-            context: format!(
-                "verify downloaded file size {}",
-                target.destination.display()
-            ),
+            context: format!("verify downloaded file size {}", path.display()),
             source: e,
         })?
         .len();
@@ -91,11 +122,64 @@ async fn verify_download_target_size(target: &DownloadTarget) -> Result<(), Down
         return Ok(());
     }
 
-    let _ = tokio::fs::remove_file(&target.destination).await;
     Err(DownloadError::Unexpected(format!(
         "downloaded file {} is {actual_size} bytes, expected {expected_size} bytes",
-        target.destination.display()
+        final_path.display()
     )))
+}
+
+async fn replace_verified_download(temp_path: &Path, dest: &Path) -> Result<(), DownloadError> {
+    match tokio::fs::rename(temp_path, dest).await {
+        Ok(()) => Ok(()),
+        Err(first_err) => {
+            if tokio::fs::metadata(dest).await.is_err() {
+                return Err(rename_failed(temp_path, dest, first_err));
+            }
+
+            let backup_path = verified_backup_path(dest);
+            tokio::fs::rename(dest, &backup_path)
+                .await
+                .map_err(|e| DownloadError::IoContext {
+                    context: format!("move existing download aside {}", dest.display()),
+                    source: e,
+                })?;
+
+            match tokio::fs::rename(temp_path, dest).await {
+                Ok(()) => {
+                    let _ = tokio::fs::remove_file(&backup_path).await;
+                    Ok(())
+                }
+                Err(err) => {
+                    let _ = tokio::fs::rename(&backup_path, dest).await;
+                    Err(rename_failed(temp_path, dest, err))
+                }
+            }
+        }
+    }
+}
+
+fn verified_backup_path(dest: &Path) -> PathBuf {
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let name = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    parent.join(format!(".{name}.{}-{nonce}.backup", std::process::id()))
+}
+
+fn rename_failed(temp_path: &Path, dest: &Path, source: std::io::Error) -> DownloadError {
+    DownloadError::IoContext {
+        context: format!(
+            "move verified download {} to {}",
+            temp_path.display(),
+            dest.display()
+        ),
+        source,
+    }
 }
 
 pub(crate) fn candidate_download_urls(target: &DownloadTarget) -> Vec<String> {
@@ -196,7 +280,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_target_removes_undersized_existing_file_before_download() {
+    async fn prepare_target_preserves_undersized_existing_file_until_replacement() {
         let path = temp_path("undersized");
         std::fs::write(&path, b"OLD").expect("write stale partial");
         let target = target(path.clone(), Some(7));
@@ -206,9 +290,11 @@ mod tests {
             .expect("prepare target");
 
         assert!(!already_present);
-        assert!(
-            !path.exists(),
-            "undersized stale file must be removed so the next download cannot append to it"
+        assert_eq!(
+            std::fs::read(&path).expect("existing file"),
+            b"OLD",
+            "prepare must keep the old file until a replacement is verified"
         );
+        let _ = std::fs::remove_file(path);
     }
 }
