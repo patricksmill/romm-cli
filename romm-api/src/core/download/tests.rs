@@ -387,6 +387,9 @@ async fn download_target_rejects_short_rom_file_response() {
         .unwrap()
         .as_nanos();
     let path = std::env::temp_dir().join(format!("romm-short-target-{ts}.nsp"));
+    tokio::fs::write(&path, b"existing-good-file")
+        .await
+        .unwrap();
     let target = DownloadTarget {
         kind: DownloadAssetKind::RomFile,
         title: "Base".into(),
@@ -418,13 +421,19 @@ async fn download_target_rejects_short_rom_file_response() {
         "unexpected error: {err:#}"
     );
     assert!(
-        !path.exists(),
-        "short response must not leave a corrupt destination"
+        path.exists(),
+        "short response must preserve the existing destination"
     );
+    assert_eq!(
+        tokio::fs::read(&path).await.unwrap(),
+        b"existing-good-file",
+        "short response must not replace a valid existing file"
+    );
+    let _ = tokio::fs::remove_file(path).await;
 }
 
 #[tokio::test]
-async fn prepare_target_removes_oversized_stale_rom_file() {
+async fn prepare_target_preserves_oversized_existing_rom_file_until_replacement() {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -443,7 +452,12 @@ async fn prepare_target_removes_oversized_stale_rom_file() {
 
     let skip = prepare_download_target_destination(&target).await.unwrap();
     assert!(!skip);
-    assert!(!path.exists());
+    assert_eq!(
+        tokio::fs::read(&path).await.unwrap(),
+        b"too-large",
+        "prepare must not delete the current file before a replacement is verified"
+    );
+    let _ = tokio::fs::remove_file(path).await;
 }
 
 #[tokio::test]
@@ -503,7 +517,7 @@ async fn base_target_prepare_skips_exact_size_file() {
 }
 
 #[tokio::test]
-async fn base_target_prepare_removes_oversized_file() {
+async fn base_target_prepare_preserves_oversized_file_until_replacement() {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -530,7 +544,11 @@ async fn base_target_prepare_removes_oversized_file() {
 
     let skip = prepare_download_target_destination(&target).await.unwrap();
     assert!(!skip);
-    assert!(!target.destination.exists());
+    assert_eq!(
+        tokio::fs::read(&target.destination).await.unwrap(),
+        b"too-large",
+        "base target prepare must keep the current file until replacement succeeds"
+    );
     let _ = tokio::fs::remove_dir_all(base).await;
 }
 
