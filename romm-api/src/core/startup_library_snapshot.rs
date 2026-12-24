@@ -159,7 +159,7 @@ pub async fn fetch_merged_library_metadata(client: &RommClient) -> LibraryMetada
     let platforms = match client.call(&ListPlatforms).await {
         Ok(p) => p,
         Err(e) => {
-            warnings.push(format!("GET /api/platforms: {e:#}"));
+            warnings.push(format!("GET /api/platforms: {}", e.redacted_for_log()));
             Vec::new()
         }
     };
@@ -167,14 +167,17 @@ pub async fn fetch_merged_library_metadata(client: &RommClient) -> LibraryMetada
     let manual = match client.call(&ListCollections).await {
         Ok(c) => c.into_vec(),
         Err(e) => {
-            warnings.push(format!("GET /api/collections: {e:#}"));
+            warnings.push(format!("GET /api/collections: {}", e.redacted_for_log()));
             Vec::new()
         }
     };
     let smart = match client.call(&ListSmartCollections).await {
         Ok(c) => c.into_vec(),
         Err(e) => {
-            warnings.push(format!("GET /api/collections/smart: {e:#}"));
+            warnings.push(format!(
+                "GET /api/collections/smart: {}",
+                e.redacted_for_log()
+            ));
             Vec::new()
         }
     };
@@ -184,7 +187,10 @@ pub async fn fetch_merged_library_metadata(client: &RommClient) -> LibraryMetada
         {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => {
-                warnings.push(format!("GET /api/collections/virtual?type=all: {e:#}"));
+                warnings.push(format!(
+                    "GET /api/collections/virtual?type=all: {}",
+                    e.redacted_for_log()
+                ));
                 Vec::new()
             }
             Err(_) => {
@@ -210,21 +216,27 @@ pub async fn fetch_collection_summaries(client: &RommClient) -> LibraryMetadataF
     let manual = match client.call(&ListCollections).await {
         Ok(c) => c.into_vec(),
         Err(e) => {
-            warnings.push(format!("GET /api/collections: {e:#}"));
+            warnings.push(format!("GET /api/collections: {}", e.redacted_for_log()));
             Vec::new()
         }
     };
     let smart = match client.call(&ListSmartCollections).await {
         Ok(c) => c.into_vec(),
         Err(e) => {
-            warnings.push(format!("GET /api/collections/smart: {e:#}"));
+            warnings.push(format!(
+                "GET /api/collections/smart: {}",
+                e.redacted_for_log()
+            ));
             Vec::new()
         }
     };
     let virtual_rows = match client.call(&ListVirtualCollections).await {
         Ok(v) => v,
         Err(e) => {
-            warnings.push(format!("GET /api/collections/virtual?type=all: {e:#}"));
+            warnings.push(format!(
+                "GET /api/collections/virtual?type=all: {}",
+                e.redacted_for_log()
+            ));
             Vec::new()
         }
     };
@@ -242,8 +254,12 @@ pub async fn fetch_collection_summaries(client: &RommClient) -> LibraryMetadataF
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::RommClient;
+    use crate::config::{default_theme_id, AuthConfig, Config, ExtrasDefaults};
     use crate::types::Collection;
     use std::sync::{Mutex, MutexGuard, OnceLock};
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn env_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -322,6 +338,61 @@ mod tests {
             }],
             warnings: vec![],
         }
+    }
+
+    fn test_client(base_url: String) -> RommClient {
+        RommClient::new(
+            &Config {
+                base_url,
+                download_dir: ".".to_string(),
+                use_https: false,
+                auth: Some(AuthConfig::Bearer {
+                    token: "client-token".to_string(),
+                }),
+                extras_defaults: ExtrasDefaults::default(),
+                save_sync: Default::default(),
+                roms_layout: Default::default(),
+                theme: default_theme_id(),
+                tui_layout: Default::default(),
+            },
+            false,
+        )
+        .expect("client")
+    }
+
+    #[tokio::test]
+    async fn metadata_fetch_warnings_omit_api_response_body_secrets() {
+        let server = MockServer::start().await;
+        let leaked = "proxy echoed Authorization: Bearer leaked-token-value";
+
+        Mock::given(method("GET"))
+            .and(path("/api/platforms"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(leaked))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/collections"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/collections/smart"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/collections/virtual"))
+            .and(query_param("type", "all"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(&server)
+            .await;
+
+        let fetch = fetch_merged_library_metadata(&test_client(server.uri())).await;
+        let warnings = fetch.warnings.join("\n");
+        assert!(warnings.contains("GET /api/platforms"), "{warnings}");
+        assert!(warnings.contains("401"), "{warnings}");
+        assert!(!warnings.contains("leaked-token-value"), "{warnings}");
+        assert!(!warnings.contains("Authorization"), "{warnings}");
     }
 
     #[test]

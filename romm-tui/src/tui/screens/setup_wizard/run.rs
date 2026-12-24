@@ -50,7 +50,7 @@ impl SetupWizard {
                             return Ok(cfg);
                         }
                         Err(e) => {
-                            self.error = Some(format!("{e:#}"));
+                            self.error = Some(romm_api::log_redact::redact_anyhow_for_log(&e));
                         }
                     }
                 }

@@ -61,7 +61,7 @@ impl App {
                     self.screen = AppScreen::Settings(Box::new(settings));
                 }
                 Err(e) => {
-                    wizard.error = Some(format!("{e:#}"));
+                    wizard.error = Some(romm_api::log_redact::redact_anyhow_for_log(&e));
                 }
             }
         }

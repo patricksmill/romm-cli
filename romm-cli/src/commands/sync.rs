@@ -456,8 +456,10 @@ async fn handle_run(args: SyncRunArgs, client: &RommClient, format: OutputFormat
                     Err(err) => {
                         counts.failed += 1;
                         eprintln!(
-                            "Upload failed for rom_id={} file_name={}: {:#}",
-                            local.client.rom_id, local.client.file_name, err
+                            "Upload failed for rom_id={} file_name={}: {}",
+                            local.client.rom_id,
+                            local.client.file_name,
+                            err.redacted_for_log()
                         );
                     }
                 }
@@ -492,7 +494,10 @@ async fn handle_run(args: SyncRunArgs, client: &RommClient, format: OutputFormat
                     }
                     Err(err) => {
                         counts.failed += 1;
-                        eprintln!("Download failed for save_id={save_id}: {err:#}");
+                        eprintln!(
+                            "Download failed for save_id={save_id}: {}",
+                            err.redacted_for_log()
+                        );
                     }
                 }
             }
