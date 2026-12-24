@@ -6,6 +6,7 @@ use romm_cli::commands::init;
 use romm_cli::commands::{run, Cli, Commands};
 use romm_cli::config::{load_config, should_check_updates};
 use romm_cli::error::{exit_code, from_anyhow, user_message, RommError};
+use romm_cli::log_redact::redact_romm_error_for_log;
 use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 use tracing_subscriber::{fmt, EnvFilter};
@@ -21,7 +22,7 @@ async fn main() {
     if let Err(e) = run_app(cli).await {
         eprintln!("Error: {}", user_message(&e));
         if verbose {
-            eprintln!("Details: {e:#}");
+            eprintln!("Details: {}", redact_romm_error_for_log(&e));
         }
         std::process::exit(exit_code(&e));
     }

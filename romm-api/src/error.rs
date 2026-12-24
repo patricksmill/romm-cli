@@ -391,20 +391,16 @@ pub fn user_message(err: &RommError) -> String {
     }
 }
 
-/// Like [`user_message`], but appends a truncated HTTP response body when present.
-pub fn user_message_with_server_detail(err: &RommError, max_body_chars: usize) -> String {
+/// Like [`user_message`], but appends HTTP status context without exposing the response body.
+pub fn user_message_with_server_detail(err: &RommError, _max_body_chars: usize) -> String {
     let base = user_message(err);
     let RommError::Api(api) = err else {
         return base;
     };
-    let Some(body) = api.response_body().map(str::trim).filter(|b| !b.is_empty()) else {
-        return base;
-    };
-    let detail = crate::core::utils::truncate(body, max_body_chars);
     if let Some(status) = api.status_code() {
-        format!("{base} (HTTP {status}: {detail})")
+        format!("{base} (HTTP {status}; response body omitted)")
     } else {
-        format!("{base} ({detail})")
+        base
     }
 }
 
@@ -540,14 +536,26 @@ mod tests {
     }
 
     #[test]
-    fn user_message_with_server_detail_includes_body() {
+    fn user_message_with_server_detail_includes_status_without_body() {
         let err = RommError::Api(ApiError::ServerError {
             status: 500,
             body: "No metadata providers enabled".into(),
         });
         let msg = user_message_with_server_detail(&err, 120);
         assert!(msg.contains("Server error"));
-        assert!(msg.contains("No metadata providers enabled"));
         assert!(msg.contains("HTTP 500"));
+        assert!(!msg.contains("No metadata providers enabled"));
+    }
+
+    #[test]
+    fn user_message_with_server_detail_omits_response_body_secrets() {
+        let err = RommError::Api(ApiError::Unauthorized {
+            body: "proxy echoed Authorization: Bearer leaked-token-value".into(),
+        });
+        let msg = user_message_with_server_detail(&err, 200);
+        assert!(msg.contains("Authentication failed"), "{msg}");
+        assert!(msg.contains("HTTP 401"), "{msg}");
+        assert!(!msg.contains("leaked-token-value"), "{msg}");
+        assert!(!msg.contains("Authorization"), "{msg}");
     }
 }

@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use crate::commands::OutputFormat;
 use romm_api::error::{user_message, RommError};
+use romm_api::log_redact::redact_romm_error_for_log;
 
 /// Resolved CLI output mode for a single command invocation.
 #[derive(Clone, Copy, Debug)]
@@ -96,7 +97,7 @@ impl CliPresentation {
     pub fn emit_command_error(&self, err: &RommError) {
         eprintln!("Error: {}", user_message(err));
         if self.verbose {
-            eprintln!("Details: {err:#}");
+            eprintln!("Details: {}", format_command_error_detail(err));
         }
     }
 }
@@ -104,6 +105,11 @@ impl CliPresentation {
 /// Format a command-local failure for stderr.
 pub fn format_command_error(err: &RommError) -> String {
     user_message(err)
+}
+
+/// Format verbose CLI diagnostics without exposing API response bodies.
+pub fn format_command_error_detail(err: &RommError) -> String {
+    redact_romm_error_for_log(err)
 }
 
 #[cfg(test)]
@@ -159,5 +165,16 @@ mod tests {
         // May still be false when stdout is not a TTY in test harness.
         let _ = p.supports_ansi_color();
         clear_color_env();
+    }
+
+    #[test]
+    fn verbose_command_error_detail_omits_api_response_body() {
+        let err = RommError::Api(romm_api::error::ApiError::Unauthorized {
+            body: "proxy echoed Authorization: Bearer leaked-token-value".into(),
+        });
+        let detail = format_command_error_detail(&err);
+        assert!(detail.contains("401"), "{detail}");
+        assert!(!detail.contains("leaked-token-value"), "{detail}");
+        assert!(!detail.contains("Authorization"), "{detail}");
     }
 }
