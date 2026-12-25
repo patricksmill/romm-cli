@@ -4,7 +4,9 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
 use romm_api::client::RommClient;
-use romm_api::config::{auth_for_persist_merge, normalize_romm_origin, Config, ExtrasDefaults};
+use romm_api::config::{
+    auth_for_persist_merge, config_cache_scope, normalize_romm_origin, Config, ExtrasDefaults,
+};
 use romm_api::endpoints::device::ListDevices;
 use romm_api::endpoints::platforms::ListPlatforms;
 use romm_api::endpoints::sync::TriggerPushPull;
@@ -298,9 +300,11 @@ impl App {
                         }
                     }
                     crate::tui::screens::settings::SettingsConfirm::ClearCache => {
-                        match romm_api::core::cache::RomCache::clear_file() {
+                        let cache_scope = config_cache_scope(&self.config);
+                        match romm_api::core::cache::RomCache::clear_file_scoped(&cache_scope) {
                             Ok(true) => {
-                                self.rom_cache = romm_api::core::cache::RomCache::load();
+                                self.rom_cache =
+                                    romm_api::core::cache::RomCache::load_scoped(&cache_scope);
                                 self.rom_partials.clear();
                                 self.rom_load_gen = self.rom_load_gen.saturating_add(1);
                                 self.deferred_load_roms = None;
@@ -311,7 +315,8 @@ impl App {
                                     Some(("ROM cache cleared.".to_string(), MessageTone::Success));
                             }
                             Ok(false) => {
-                                self.rom_cache = romm_api::core::cache::RomCache::load();
+                                self.rom_cache =
+                                    romm_api::core::cache::RomCache::load_scoped(&cache_scope);
                                 self.rom_partials.clear();
                                 self.rom_load_gen = self.rom_load_gen.saturating_add(1);
                                 self.deferred_load_roms = None;

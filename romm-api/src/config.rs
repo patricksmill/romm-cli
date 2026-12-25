@@ -56,6 +56,7 @@ use keyring_core::{Entry, Error as KeyringError, Result as KeyringResult};
 use crate::error::{ConfigError, DownloadError};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 mod registry;
 pub use registry::*;
@@ -359,6 +360,26 @@ pub fn normalize_romm_origin(url: &str) -> String {
         s.truncate(s.len() - 4);
     }
     s.trim_end_matches('/').to_string()
+}
+
+/// Stable opaque identifier for on-disk TUI caches tied to one RomM connection
+/// and auth identity.
+pub fn config_cache_scope(config: &Config) -> String {
+    let auth_identity = match config.auth.as_ref() {
+        None => "none".to_string(),
+        Some(AuthConfig::Basic { username, .. }) => format!("basic:{username}"),
+        Some(AuthConfig::Bearer { token }) => format!("bearer:{token}"),
+        Some(AuthConfig::ApiKey { header, key }) => format!("api-key:{header}:{key}"),
+    };
+    let material = format!(
+        "romm-cache-v1\0{}\0{}",
+        normalize_romm_origin(&config.base_url),
+        auth_identity
+    );
+    Sha256::digest(material.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1455,6 +1476,33 @@ mod tests {
             normalize_romm_origin("https://x.example"),
             "https://x.example"
         );
+    }
+
+    #[test]
+    fn config_cache_scope_changes_with_server_and_auth_identity() {
+        let mut cfg = Config {
+            base_url: "http://one.example".into(),
+            download_dir: "/tmp".into(),
+            use_https: false,
+            auth: Some(AuthConfig::Bearer {
+                token: "token-a".into(),
+            }),
+            extras_defaults: ExtrasDefaults::default(),
+            save_sync: Default::default(),
+            roms_layout: Default::default(),
+            theme: default_theme_id(),
+            tui_layout: Default::default(),
+        };
+        let original = config_cache_scope(&cfg);
+
+        cfg.base_url = "http://two.example".into();
+        assert_ne!(original, config_cache_scope(&cfg));
+
+        cfg.base_url = "http://one.example".into();
+        cfg.auth = Some(AuthConfig::Bearer {
+            token: "token-b".into(),
+        });
+        assert_ne!(original, config_cache_scope(&cfg));
     }
 
     #[test]

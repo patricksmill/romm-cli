@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use romm_api::config::config_cache_scope;
 use romm_api::core::achievements::{prepare_achievements, AchievementLoadResult};
 use romm_api::core::cache::RomCacheKey;
 use romm_api::core::library_scan::ScanCacheInvalidate;
@@ -715,7 +716,12 @@ impl super::super::App {
                 update_platforms,
                 true,
             );
-            startup_library_snapshot::save_snapshot(&lib.platforms, &lib.collections);
+            let cache_scope = config_cache_scope(&self.config);
+            startup_library_snapshot::save_snapshot_scoped(
+                &cache_scope,
+                &lib.platforms,
+                &lib.collections,
+            );
 
             let footer = if msg.warnings.is_empty() {
                 if digest_changed {
