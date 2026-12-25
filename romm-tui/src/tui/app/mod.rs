@@ -24,7 +24,7 @@ use romm_api::types::RomList;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use romm_api::client::RommClient;
-use romm_api::config::{auth_for_persist_merge, Config};
+use romm_api::config::{auth_for_persist_merge, config_cache_scope, Config};
 use romm_api::core::cache::{RomCache, RomCacheKey};
 use romm_api::core::download::DownloadManager;
 use romm_api::core::library_scan::ScanCacheInvalidate;
@@ -258,6 +258,7 @@ impl App {
         let (platform_list_tx, platform_list_rx) = tokio::sync::mpsc::unbounded_channel();
         let (sync_push_pull_tx, sync_push_pull_rx) = tokio::sync::mpsc::unbounded_channel();
         let theme = resolve_theme_or_default(&config.theme);
+        let cache_scope = config_cache_scope(&config);
         Self {
             screen: AppScreen::LibraryBrowse(Box::new(LibraryBrowseScreen::new(
                 Vec::new(),
@@ -271,7 +272,7 @@ impl App {
             save_sync_compat,
             metadata_edit_compat,
             achievements_compat,
-            rom_cache: RomCache::load(),
+            rom_cache: RomCache::load_scoped(&cache_scope),
             rom_partials: HashMap::new(),
             downloads: DownloadManager::new(),
             screen_before_download: None,

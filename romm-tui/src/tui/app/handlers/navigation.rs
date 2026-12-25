@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use romm_api::config::config_cache_scope;
 use romm_api::core::startup_library_snapshot;
 
 use super::super::{App, AppScreen};
@@ -27,7 +28,8 @@ impl App {
     /// Open library browse (startup home) with snapshot preload and metadata refresh.
     pub fn open_library_browse(&mut self) {
         let start = Instant::now();
-        let snap = startup_library_snapshot::load_snapshot();
+        let cache_scope = config_cache_scope(&self.config);
+        let snap = startup_library_snapshot::load_snapshot_scoped(&cache_scope);
         let (platforms, collections, from_disk) = match snap {
             Some(s) => (s.platforms, s.collections, true),
             None => (Vec::new(), Vec::new(), false),

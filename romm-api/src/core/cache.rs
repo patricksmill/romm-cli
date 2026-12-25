@@ -41,6 +41,8 @@ pub enum RomCacheKey {
 #[derive(Serialize, Deserialize)]
 struct CacheFile {
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
     entries: Vec<CacheEntry>,
 }
 
@@ -66,6 +68,7 @@ struct CacheEntry {
 pub struct RomCache {
     entries: HashMap<RomCacheKey, (u64, RomList)>, // (expected_count, data)
     path: PathBuf,
+    scope: Option<String>,
 }
 
 /// Basic diagnostics for the ROM cache file on disk.
@@ -82,21 +85,42 @@ pub struct RomCacheInfo {
 impl RomCache {
     /// Load cache from disk (or start empty if the file is missing / corrupt).
     pub fn load() -> Self {
-        let (path, from_env_override) = cache_path_with_override();
+        let (path, from_env_override) = cache_path_with_override(None);
         if !from_env_override {
             maybe_migrate_legacy_cache(&path);
         }
         Self::load_from(path)
     }
 
+    /// Load a cache isolated to one server/auth scope.
+    pub fn load_scoped(scope: &str) -> Self {
+        let (path, _) = cache_path_with_override(Some(scope));
+        Self::load_scoped_from(path, scope)
+    }
+
     /// Effective ROM cache path (`ROMM_CACHE_PATH` override wins over OS-local default).
     pub fn effective_path() -> PathBuf {
-        cache_path_with_override().0
+        cache_path_with_override(None).0
+    }
+
+    /// Effective scoped ROM cache path (`ROMM_CACHE_PATH` override wins over OS-local default).
+    pub fn effective_path_scoped(scope: &str) -> PathBuf {
+        cache_path_with_override(Some(scope)).0
     }
 
     /// Remove the cache file from disk if it exists.
     pub fn clear_file() -> std::io::Result<bool> {
         let path = Self::effective_path();
+        if path.is_file() {
+            std::fs::remove_file(path)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Remove the scoped cache file from disk if it exists.
+    pub fn clear_file_scoped(scope: &str) -> std::io::Result<bool> {
+        let path = Self::effective_path_scoped(scope);
         if path.is_file() {
             std::fs::remove_file(path)?;
             return Ok(true);
@@ -143,15 +167,32 @@ impl RomCache {
     }
 
     fn load_from(path: PathBuf) -> Self {
-        let entries = Self::read_file(&path).unwrap_or_default();
-        Self { entries, path }
+        Self::load_from_parts(path, None)
     }
 
-    fn read_file(path: &Path) -> Option<HashMap<RomCacheKey, (u64, RomList)>> {
+    fn load_scoped_from(path: PathBuf, scope: &str) -> Self {
+        Self::load_from_parts(path, Some(scope.to_string()))
+    }
+
+    fn load_from_parts(path: PathBuf, scope: Option<String>) -> Self {
+        let entries = Self::read_file(&path, scope.as_deref()).unwrap_or_default();
+        Self {
+            entries,
+            path,
+            scope,
+        }
+    }
+
+    fn read_file(path: &Path, scope: Option<&str>) -> Option<HashMap<RomCacheKey, (u64, RomList)>> {
         let data = std::fs::read_to_string(path).ok()?;
         let file: CacheFile = serde_json::from_str(&data).ok()?;
         if file.version != 1 {
             return None;
+        }
+        match (scope, file.scope.as_deref()) {
+            (Some(expected), Some(actual)) if expected == actual => {}
+            (Some(_), _) | (None, Some(_)) => return None,
+            (None, None) => {}
         }
         let map = file
             .entries
@@ -165,6 +206,7 @@ impl RomCache {
     pub fn save(&self) {
         let file = CacheFile {
             version: 1,
+            scope: self.scope.clone(),
             entries: self
                 .entries
                 .iter()
@@ -277,21 +319,24 @@ impl RomCache {
     }
 }
 
-fn cache_path_with_override() -> (PathBuf, bool) {
+fn cache_path_with_override(scope: Option<&str>) -> (PathBuf, bool) {
     if let Ok(path) = std::env::var("ROMM_CACHE_PATH") {
         return (PathBuf::from(path), true);
     }
-    (default_cache_path(), false)
+    (default_cache_path(scope), false)
 }
 
-fn default_cache_path() -> PathBuf {
+fn default_cache_path(scope: Option<&str>) -> PathBuf {
+    let file = scope
+        .map(|s| format!("romm-cache-{s}.json"))
+        .unwrap_or_else(|| DEFAULT_CACHE_FILE.to_string());
     if let Ok(dir) = std::env::var("ROMM_TEST_CACHE_DIR") {
-        return PathBuf::from(dir).join(DEFAULT_CACHE_FILE);
+        return PathBuf::from(dir).join(file);
     }
     if let Some(dir) = dirs::cache_dir() {
-        return dir.join("romm-cli").join(DEFAULT_CACHE_FILE);
+        return dir.join("romm-cli").join(file);
     }
-    PathBuf::from(DEFAULT_CACHE_FILE)
+    PathBuf::from(file)
 }
 
 fn legacy_cache_path() -> PathBuf {
@@ -307,7 +352,7 @@ fn maybe_migrate_legacy_cache(destination: &Path) {
     if !legacy.is_file() {
         return;
     }
-    if RomCache::read_file(&legacy).is_none() {
+    if RomCache::read_file(&legacy, None).is_none() {
         tracing::warn!(
             "Skipping legacy ROM cache migration from {} because file is unreadable or invalid",
             legacy.display()
@@ -500,6 +545,28 @@ mod tests {
         let cached = loaded.get_valid(&key, 3).expect("cached value");
         assert_eq!(cached.items.len(), 1);
         assert_eq!(cached.items[0].name, "Mario");
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn scoped_cache_does_not_reuse_entries_from_another_connection() {
+        let path = temp_cache_path();
+        let key = RomCacheKey::Platform(42);
+        let mut cache = RomCache::load_scoped_from(path.clone(), "server-a");
+        cache.insert(key.clone(), sample_rom_list(), 1);
+
+        let other = RomCache::load_scoped_from(path.clone(), "server-b");
+        assert!(
+            other.get_valid(&key, 1).is_none(),
+            "a different server/auth scope must not see cached ROMs"
+        );
+
+        let same = RomCache::load_scoped_from(path.clone(), "server-a");
+        assert!(
+            same.get_valid(&key, 1).is_some(),
+            "the matching server/auth scope should still reuse its cache"
+        );
 
         let _ = std::fs::remove_file(path);
     }

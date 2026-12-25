@@ -22,6 +22,8 @@ const DEFAULT_FILE: &str = "library-metadata-snapshot.json";
 #[derive(Debug, Serialize, Deserialize)]
 struct SnapshotFile {
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
     /// Unix timestamp (seconds) when saved.
     saved_at_secs: u64,
     platforms: Vec<Platform>,
@@ -48,11 +50,24 @@ pub struct LibraryMetadataFetch {
 
 /// Load a snapshot from disk if present and valid.
 pub fn load_snapshot() -> Option<LibraryMetadataFetch> {
-    let path = snapshot_path();
+    load_snapshot_from_path(snapshot_path(None), None)
+}
+
+/// Load a snapshot isolated to one server/auth scope.
+pub fn load_snapshot_scoped(scope: &str) -> Option<LibraryMetadataFetch> {
+    load_snapshot_from_path(snapshot_path(Some(scope)), Some(scope))
+}
+
+fn load_snapshot_from_path(path: PathBuf, scope: Option<&str>) -> Option<LibraryMetadataFetch> {
     let data = std::fs::read_to_string(&path).ok()?;
     let file: SnapshotFile = serde_json::from_str(&data).ok()?;
     if file.version != SNAPSHOT_VERSION {
         return None;
+    }
+    match (scope, file.scope.as_deref()) {
+        (Some(expected), Some(actual)) if expected == actual => {}
+        (Some(_), _) | (None, Some(_)) => return None,
+        (None, None) => {}
     }
     let collection_digest = if file.collection_digest.is_empty() {
         build_collection_digest_from_collections(&file.collections)
@@ -69,9 +84,28 @@ pub fn load_snapshot() -> Option<LibraryMetadataFetch> {
 
 /// Persist merged metadata for next startup.
 pub fn save_snapshot(platforms: &[Platform], collections: &[Collection]) {
-    let path = snapshot_path();
+    save_snapshot_to_path(snapshot_path(None), None, platforms, collections)
+}
+
+/// Persist merged metadata for next startup under one server/auth scope.
+pub fn save_snapshot_scoped(scope: &str, platforms: &[Platform], collections: &[Collection]) {
+    save_snapshot_to_path(
+        snapshot_path(Some(scope)),
+        Some(scope.to_string()),
+        platforms,
+        collections,
+    )
+}
+
+fn save_snapshot_to_path(
+    path: PathBuf,
+    scope: Option<String>,
+    platforms: &[Platform],
+    collections: &[Collection],
+) {
     let file = SnapshotFile {
         version: SNAPSHOT_VERSION,
+        scope,
         saved_at_secs: unix_now_secs(),
         platforms: platforms.to_vec(),
         collections: collections.to_vec(),
@@ -103,24 +137,32 @@ pub fn save_snapshot(platforms: &[Platform], collections: &[Collection]) {
 
 /// Effective path to the snapshot file.
 pub fn snapshot_effective_path() -> PathBuf {
-    snapshot_path()
+    snapshot_path(None)
 }
 
-fn snapshot_path() -> PathBuf {
+/// Effective scoped path to the snapshot file.
+pub fn snapshot_effective_path_scoped(scope: &str) -> PathBuf {
+    snapshot_path(Some(scope))
+}
+
+fn snapshot_path(scope: Option<&str>) -> PathBuf {
     if let Ok(p) = std::env::var("ROMM_LIBRARY_METADATA_SNAPSHOT_PATH") {
         return PathBuf::from(p);
     }
+    let file = scope
+        .map(|s| format!("library-metadata-snapshot-{s}.json"))
+        .unwrap_or_else(|| DEFAULT_FILE.to_string());
     if let Ok(dir) = std::env::var("ROMM_TEST_LIBRARY_SNAPSHOT_DIR") {
-        return PathBuf::from(dir).join(DEFAULT_FILE);
+        return PathBuf::from(dir).join(file);
     }
-    default_snapshot_path()
+    default_snapshot_path(file)
 }
 
-fn default_snapshot_path() -> PathBuf {
+fn default_snapshot_path(file: String) -> PathBuf {
     if let Some(dir) = dirs::cache_dir() {
-        return dir.join("romm-cli").join(DEFAULT_FILE);
+        return dir.join("romm-cli").join(file);
     }
-    PathBuf::from(DEFAULT_FILE)
+    PathBuf::from(file)
 }
 
 fn unix_now_secs() -> u64 {
@@ -346,6 +388,34 @@ mod tests {
         assert_eq!(loaded.platforms[0].id, 1);
         assert_eq!(loaded.collections[0].id, 10);
         assert_eq!(loaded.collection_digest.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scoped_snapshot_does_not_load_metadata_from_another_connection() {
+        let _env = TestEnv::new();
+        let dir = std::env::temp_dir().join(format!(
+            "romm-lib-snap-scope-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("ROMM_TEST_LIBRARY_SNAPSHOT_DIR", &dir);
+
+        let fetch = sample_fetch();
+        save_snapshot_scoped("server-a", &fetch.platforms, &fetch.collections);
+
+        assert!(
+            load_snapshot_scoped("server-b").is_none(),
+            "a different server/auth scope must not see saved library metadata"
+        );
+        assert!(
+            load_snapshot_scoped("server-a").is_some(),
+            "the matching server/auth scope should still reuse its snapshot"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
